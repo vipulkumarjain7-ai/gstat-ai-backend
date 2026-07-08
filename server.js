@@ -80,6 +80,7 @@ async function initDB(){
   email TEXT UNIQUE NOT NULL,
   phone TEXT NOT NULL,
   firm_name TEXT,
+  password_hash TEXT NOT NULL,
   role TEXT DEFAULT 'ca', -- 'admin' | 'advocate' | 'ca' | 'staff' | 'client'
   plan TEXT DEFAULT 'starter', -- 'starter' | 'professional' | 'firm' | 'enterprise'
   plan_expires_at TIMESTAMPTZ,
