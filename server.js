@@ -298,7 +298,12 @@ async function initDB(){
 )`,
 `CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)`,
   ];
- // ── ALTER TABLE — add missing columns if table already existed without them ──
+  for(const q of queries){
+    await pool.query(q).catch(e=>console.log("Schema note:",e.message.substring(0,80)));
+  }
+  console.log("✅ GSTAT AI database schema initialized");
+}
+// ── ALTER TABLE — add missing columns if table already existed without them ──
   const alterQueries=[
     `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
     `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS failed_attempts INTEGER DEFAULT 0`,
@@ -340,12 +345,6 @@ import subprocess
 r = subprocess.run(['node','--check','/mnt/user-data/outputs/gstat_server.js'], capture_output=True, text=True)
 print(f"Syntax: {'✅ OK' if r.returncode==0 else '❌ '+r.stderr[:200]}")
 print(f"Lines: {len(content.splitlines())}")
-
-  for(const q of queries){
-    await pool.query(q).catch(e=>console.log("Schema note:",e.message.substring(0,80)));
-  }
-  console.log("✅ GSTAT AI database schema initialized");
-}
 
 // ── Health check ─────────────────────────────────────────────────────────────
 app.get("/health",(_,res)=>res.json({status:"ok",service:"GSTAT AI",ts:new Date().toISOString()}));
