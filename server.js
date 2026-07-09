@@ -303,6 +303,10 @@ async function initDB(){
   }
   console.log("✅ GSTAT AI database schema initialized");
 }
+const express = require("express");
+const cors = require("cors");
+const bcrypt = require("bcryptjs");
+
 // ── ALTER TABLE — add missing columns if table already existed without them ──
 const alterQueries = [
   `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
@@ -327,10 +331,18 @@ const alterQueries = [
   `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS jurisdiction TEXT`,
 ];
 
-for (const q of alterQueries) {
-  await pool.query(q).catch(e => console.log("Alter note:", e.message.substring(0, 60)));
+// ✅ Wrap in async function so CommonJS works fine
+async function initDatabase() {
+  for (const q of alterQueries) {
+    await pool.query(q).catch(e =>
+      console.log("Alter note:", e.message.substring(0, 60))
+    );
+  }
+  console.log("✅ GSTAT AI database schema initialized");
 }
-console.log("✅ GSTAT AI database schema initialized");
+
+// Call it once when server starts
+initDatabase();
 
 // ── Health check ─────────────────────────────────────────────────────────────
 app.get("/health",(_,res)=>res.json({status:"ok",service:"GSTAT AI",ts:new Date().toISOString()}));
