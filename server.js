@@ -298,7 +298,7 @@ async function initDB(){
 )`,
 `CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)`,
   ];
-  new = '''  // ── ALTER TABLE — add missing columns if table already existed without them ──
+ // ── ALTER TABLE — add missing columns if table already existed without them ──
   const alterQueries=[
     `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
     `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS failed_attempts INTEGER DEFAULT 0`,
