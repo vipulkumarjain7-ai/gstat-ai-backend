@@ -325,7 +325,7 @@ async function initDB(){
     await pool.query(q).catch(e=>console.log("Alter note:",e.message.substring(0,60)));
   }
   console.log("✅ GSTAT AI database schema initialized");
-}'''
+}
 
 if old in content:
     content = content.replace(old, new, 1)
