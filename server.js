@@ -303,9 +303,6 @@ async function initDB(){
   }
   console.log("✅ GSTAT AI database schema initialized");
 }
-const express = require("express");
-const cors = require("cors");
-const bcrypt = require("bcryptjs");
 
 // ── ALTER TABLE — add missing columns if table already existed without them ──
 const alterQueries = [
