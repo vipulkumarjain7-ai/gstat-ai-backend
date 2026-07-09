@@ -298,6 +298,48 @@ async function initDB(){
 )`,
 `CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)`,
   ];
+  new = '''  // ── ALTER TABLE — add missing columns if table already existed without them ──
+  const alterQueries=[
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS failed_attempts INTEGER DEFAULT 0`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS plan TEXT DEFAULT 'starter'`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS outcome TEXT`,
+    `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS assigned_to TEXT`,
+    `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
+    `ALTER TABLE gstat_appeals ADD COLUMN IF NOT EXISTS filed_date DATE`,
+    `ALTER TABLE gstat_appeals ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
+    `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS ocr_confidence REAL`,
+    `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1`,
+    `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS storage_key TEXT`,
+    `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS summary TEXT`,
+    `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS jurisdiction TEXT`,
+  ];
+  for(const q of alterQueries){
+    await pool.query(q).catch(e=>console.log("Alter note:",e.message.substring(0,60)));
+  }
+  console.log("✅ GSTAT AI database schema initialized");
+}'''
+
+if old in content:
+    content = content.replace(old, new, 1)
+    print("✅ ALTER TABLE statements added")
+else:
+    print("❌ marker not found")
+
+with open('/mnt/user-data/outputs/gstat_server.js','w') as f:
+    f.write(content)
+
+import subprocess
+r = subprocess.run(['node','--check','/mnt/user-data/outputs/gstat_server.js'], capture_output=True, text=True)
+print(f"Syntax: {'✅ OK' if r.returncode==0 else '❌ '+r.stderr[:200]}")
+print(f"Lines: {len(content.splitlines())}")
 
   for(const q of queries){
     await pool.query(q).catch(e=>console.log("Schema note:",e.message.substring(0,80)));
