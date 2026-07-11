@@ -80,7 +80,6 @@ async function initDB(){
   email TEXT UNIQUE NOT NULL,
   phone TEXT NOT NULL,
   firm_name TEXT,
-  password_hash TEXT NOT NULL,
   role TEXT DEFAULT 'ca', -- 'admin' | 'advocate' | 'ca' | 'staff' | 'client'
   plan TEXT DEFAULT 'starter', -- 'starter' | 'professional' | 'firm' | 'enterprise'
   plan_expires_at TIMESTAMPTZ,
@@ -298,48 +297,40 @@ async function initDB(){
 )`,
 `CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)`,
   ];
+
   for(const q of queries){
     await pool.query(q).catch(e=>console.log("Schema note:",e.message.substring(0,80)));
   }
-  console.log("✅ GSTAT AI database schema initialized");
-}
-
-// ── ALTER TABLE — add missing columns if table already existed without them ──
-const alterQueries = [
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS failed_attempts INTEGER DEFAULT 0`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS plan TEXT DEFAULT 'starter'`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE`,
-  `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT FALSE`,
-  `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS outcome TEXT`,
-  `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS assigned_to TEXT`,
-  `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
-  `ALTER TABLE gstat_appeals ADD COLUMN IF NOT EXISTS filed_date DATE`,
-  `ALTER TABLE gstat_appeals ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
-  `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS ocr_confidence REAL`,
-  `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1`,
-  `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS storage_key TEXT`,
-  `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS summary TEXT`,
-  `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS jurisdiction TEXT`,
-];
-
-// ✅ Wrap in async function so CommonJS works fine
-async function initDatabase() {
-  for (const q of alterQueries) {
-    await pool.query(q).catch(e =>
-      console.log("Alter note:", e.message.substring(0, 60))
-    );
+  // ── ALTER TABLE — add missing columns if table already existed without them ──
+  const alterQueries=[
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS failed_attempts INTEGER DEFAULT 0`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS plan TEXT DEFAULT 'starter'`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS outcome TEXT`,
+    `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS assigned_to TEXT`,
+    `ALTER TABLE gstat_cases ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
+    `ALTER TABLE gstat_appeals ADD COLUMN IF NOT EXISTS filed_date DATE`,
+    `ALTER TABLE gstat_appeals ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
+    `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS ocr_confidence REAL`,
+    `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1`,
+    `ALTER TABLE gstat_documents ADD COLUMN IF NOT EXISTS storage_key TEXT`,
+    `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS summary TEXT`,
+    `ALTER TABLE gstat_legal_refs ADD COLUMN IF NOT EXISTS jurisdiction TEXT`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'english'`,
+    `ALTER TABLE gstat_users ADD COLUMN IF NOT EXISTS email_otp_verified BOOLEAN DEFAULT FALSE`,
+  ];
+  for(const q of alterQueries){
+    await pool.query(q).catch(e=>console.log("Alter note:",e.message.substring(0,60)));
   }
   console.log("✅ GSTAT AI database schema initialized");
 }
-
-// Call it once when server starts
-initDatabase();
 
 // ── Health check ─────────────────────────────────────────────────────────────
 app.get("/health",(_,res)=>res.json({status:"ok",service:"GSTAT AI",ts:new Date().toISOString()}));
@@ -397,10 +388,82 @@ app.post("/api/auth/register",rateLimiter({max:10,windowMs:60*60*1000}),async(re
     const id=uuid();
     await pool.query("INSERT INTO gstat_users(id,name,email,phone,firm_name,role,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7)",
       [id,name.trim(),email.toLowerCase().trim(),cleanPhone,firm_name?.trim()||null,role,hash]);
+    // Send email verification OTP
+    const smtpOk=!!(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS);
+    if(smtpOk){
+      const verifyCode=generateOTP();const verifyId=uuid();
+      await pool.query("INSERT INTO gstat_otp_codes(id,user_id,code,purpose,expires_at) VALUES($1,$2,$3,'email_verify',NOW()+interval '30 minutes')",[verifyId,id,verifyCode]);
+      const tempToken=jwt.sign({uid:id,otp:verifyId,purpose:"email_verify"},JWT,{expiresIn:"30m"});
+      try{await sendEmail({to:email.toLowerCase().trim(),
+        subject:"GSTAT AI — Verify Your Email OTP",
+        html:`<div style="font-family:Arial,sans-serif;max-width:500px;margin:auto;padding:24px">
+          <div style="background:#0B6623;padding:16px 24px;border-radius:8px 8px 0 0;text-align:center">
+            <h2 style="color:#fff;margin:0;font-size:22px">GSTAT AI</h2>
+            <p style="color:rgba(255,255,255,0.8);margin:4px 0 0;font-size:11px">GST Litigation &amp; Appeal Drafting Platform</p>
+          </div>
+          <div style="border:1px solid #e2e8f0;border-top:none;border-radius:0 0 8px 8px;padding:24px">
+            <p style="color:#1a2b4e">Hi <b>${name.trim()}</b>,</p>
+            <p style="color:#4a5568;font-size:14px">Welcome to GSTAT AI! Please verify your email address with the OTP below to activate your account.</p>
+            <div style="background:#f0fdf4;border:2px solid #0B6623;border-radius:8px;padding:24px;text-align:center;margin:20px 0">
+              <p style="color:#166534;font-size:12px;margin:0 0 10px;font-weight:700">YOUR VERIFICATION OTP</p>
+              <div style="font-size:40px;font-weight:900;letter-spacing:10px;color:#0B6623;font-family:monospace">${verifyCode}</div>
+              <p style="color:#94a3b8;font-size:11px;margin:10px 0 0">Valid for 30 minutes · Do not share with anyone</p>
+            </div>
+            <p style="color:#94a3b8;font-size:11px">If you did not create a GSTAT AI account, please ignore this email.</p>
+          </div>
+        </div>`});
+      }catch(e){console.log("Email verify send warning:",e.message);}
+      logAudit(id,"register_otp_sent",`email:${email.toLowerCase().trim()}`,req);
+      return res.status(201).json({success:true,require_email_verify:true,
+        verify_token:tempToken,sent_to:email.toLowerCase().trim(),
+        message:`OTP sent to ${email.toLowerCase().trim()}. Please verify your email to complete registration.`});
+    }
+    // SMTP not configured — skip email verify (dev/no-smtp mode)
+    await pool.query("UPDATE gstat_users SET email_otp_verified=TRUE WHERE id=$1",[id]);
     const userObj={id,name:name.trim(),email:email.toLowerCase().trim(),firm_name:firm_name||null,role};
     const token=await issueSession(userObj,req);
     logAudit(id,"register",`role:${role}`,req);
     res.status(201).json({success:true,token,user:{...userObj,is_admin:false}});
+  }catch(e){res.status(500).json({success:false,message:e.message});}
+});
+
+// ── Verify Email OTP (after registration) ──
+app.post("/api/auth/verify-email",async(req,res)=>{
+  try{
+    const{verify_token,code}=req.body;
+    if(!verify_token||!code)return res.status(400).json({success:false,message:"Verify token and OTP required"});
+    let payload;
+    try{payload=jwt.verify(verify_token,JWT);}catch(e){return res.status(401).json({success:false,message:"OTP session expired. Please register again."});}
+    if(payload.purpose!=="email_verify")return res.status(400).json({success:false,message:"Invalid token"});
+    const otpR=await pool.query("SELECT * FROM gstat_otp_codes WHERE id=$1 AND user_id=$2",[payload.otp,payload.uid]);
+    const otp=otpR.rows[0];
+    if(!otp||otp.verified_at)return res.status(400).json({success:false,message:otp?.verified_at?"OTP already used. Please login.":"OTP not found"});
+    if(new Date(otp.expires_at)<new Date())return res.status(400).json({success:false,message:"OTP expired. Please register again."});
+    if(otp.attempts>=5)return res.status(429).json({success:false,message:"Too many wrong attempts."});
+    if(otp.code!==String(code).trim()){
+      await pool.query("UPDATE gstat_otp_codes SET attempts=attempts+1 WHERE id=$1",[otp.id]);
+      return res.status(401).json({success:false,message:`Incorrect OTP. ${4-otp.attempts} attempt(s) remaining.`});
+    }
+    await pool.query("UPDATE gstat_otp_codes SET verified_at=NOW() WHERE id=$1",[otp.id]);
+    await pool.query("UPDATE gstat_users SET email_otp_verified=TRUE WHERE id=$1",[payload.uid]);
+    const userR=await pool.query("SELECT * FROM gstat_users WHERE id=$1",[payload.uid]);
+    const user=userR.rows[0];
+    const userObj={id:user.id,name:user.name,email:user.email,firm_name:user.firm_name,role:user.role};
+    const token=await issueSession(userObj,req);
+    logAudit(user.id,"email_verified_and_registered",null,req);
+    res.json({success:true,token,user:{...userObj,is_admin:user.is_admin,plan:user.plan},
+      message:"✅ Email verified! Welcome to GSTAT AI."});
+  }catch(e){res.status(500).json({success:false,message:e.message});}
+});
+
+// ── Language settings ──
+app.put("/api/auth/language",auth,async(req,res)=>{
+  try{
+    const{language}=req.body;
+    const valid=["english","hindi","hinglish"];
+    if(!valid.includes(language))return res.status(400).json({success:false,message:"Valid options: english, hindi, hinglish"});
+    await pool.query("UPDATE gstat_users SET language=$1 WHERE id=$2",[language,req.user.id]);
+    res.json({success:true,message:"Language updated",language});
   }catch(e){res.status(500).json({success:false,message:e.message});}
 });
 
@@ -1294,9 +1357,14 @@ ${(appeal.order_text||"").substring(0,2500)}
 
 INSTRUCTION: Draft the complete formal appeal. Every ground MUST have [REF-n] citations. Cite all ${matches.length} relevant references.`;
 
+    // Language preference
+    const userLang=await pool.query("SELECT language FROM gstat_users WHERE id=$1",[req.user.id]);
+    const lang=userLang.rows[0]?.language||"english";
+    const langInstruction=lang==="hindi"?"\n\nIMPORTANT: Draft the entire appeal in HINDI (Devanagari script). Legal terms, section numbers and case citations can remain in English.":
+      lang==="hinglish"?"\n\nIMPORTANT: Draft in Hinglish — explanations in Hindi language, legal citations and section numbers in English.":"";
     const draft=await groqChat({
       model:"llama-3.1-8b-instant",
-      messages:[{role:"system",content:systemPrompt},{role:"user",content:userPrompt}],
+      messages:[{role:"system",content:systemPrompt+langInstruction},{role:"user",content:userPrompt}],
       temperature:0.1,max_tokens:4000
     });
 
@@ -1452,9 +1520,13 @@ RULES:
 AVAILABLE REFERENCES (${matches.length}):
 ${refBlock}`;
 
+    const userLangM=await pool.query("SELECT language FROM gstat_users WHERE id=$1",[req.user.id]);
+    const langM=userLangM.rows[0]?.language||"english";
+    const langNoteM=langM==="hindi"?"\n\nWrite the research memo in HINDI (Devanagari). Legal section numbers and case citations can remain in English.":
+      langM==="hinglish"?"\n\nWrite memo in Hinglish — explanations in Hindi, citations and legal terms in English.":"";
     const reply=await groqChat({
       model:"llama-3.1-8b-instant",
-      messages:[{role:"system",content:systemPrompt},{role:"user",content:query}],
+      messages:[{role:"system",content:systemPrompt+langNoteM},{role:"user",content:query}],
       temperature:0.1,max_tokens:2000
     });
 
@@ -1488,6 +1560,11 @@ CRITICAL RULES:
 5. Be conversational but professional.${refContext}`;
 
     const chatMessages=[{role:"system",content:systemMsg},...history.slice(-10)];
+    const userLangC=await pool.query("SELECT language FROM gstat_users WHERE id=$1",[req.user.id]);
+    const langC=userLangC.rows[0]?.language||"english";
+    const langNoteC=langC==="hindi"?"RESPOND IN HINDI (Devanagari script). Legal terms and citations can be in English.":
+      langC==="hinglish"?"Respond in Hinglish — write explanations in Hindi, keep legal terms in English.":"Respond in English.";
+    chatMessages[0].content=chatMessages[0].content.replace("Be conversational but professional.",`Be conversational but professional. LANGUAGE: ${langNoteC}`);
     const reply=await groqChat({model:"llama-3.1-8b-instant",messages:chatMessages,temperature:0.2,max_tokens:1500});
     res.json({success:true,reply,references_used:matches.map((m,i)=>({ref_no:i+1,title:m.title,ref_type:m.ref_type}))});
   }catch(e){res.status(500).json({success:false,message:e.message});}
