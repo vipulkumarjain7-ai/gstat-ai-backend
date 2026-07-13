@@ -914,10 +914,18 @@ app.post("/api/documents/upload",auth,upload.single("file"),async(req,res)=>{
     if(req.file.mimetype==="application/pdf"){
       try{
         const pp=require("pdf-parse");
-        const data=await pp(req.file.buffer);
-        extractedText=data.text||"";
-        ocrConfidence=extractedText.trim().length>50?0.95:0.3;
-      }catch(e){console.log("PDF parse warning:",e.message);}
+        const data=await pp(req.file.buffer,{max:0});
+        extractedText=(data.text||"").replace(/\x00/g,"").trim();
+        ocrConfidence=extractedText.length>100?0.95:extractedText.length>20?0.6:0.2;
+        if(extractedText.length<20){
+          // Try again with different options
+          try{const data2=await pp(req.file.buffer,{pagerender:null});extractedText=(data2.text||"").trim();}catch(e2){}
+        }
+      }catch(e){
+        console.log("PDF parse warning:",e.message);
+        // Return helpful error but don't block upload
+        extractedText="";ocrConfidence=0;
+      }
     }else if(req.file.mimetype.startsWith("image/")){
       // Image — use Groq vision to extract text
       if(GROQ_KEY){
@@ -1105,9 +1113,19 @@ app.post("/api/legal-refs/upload",auth,upload.single("file"),async(req,res)=>{
     const d=req.body;
     if(!d.ref_type||!d.title)return res.status(400).json({success:false,message:"Type and title required"});
     let text="";
-    try{const pp=require("pdf-parse");const data=await pp(req.file.buffer);text=data.text||"";}
-    catch(e){return res.status(400).json({success:false,message:"Could not extract text. Try pasting text manually."});}
-    if(!text.trim())return res.status(400).json({success:false,message:"No readable text in PDF. Try pasting text manually."});
+    try{
+      const pp=require("pdf-parse");
+      const data=await pp(req.file.buffer,{max:0});
+      text=(data.text||"").replace(/\x00/g,"").trim();
+      // If first attempt gives little text, try alternate
+      if(text.length<50){
+        try{const d2=await pp(req.file.buffer,{pagerender:null});const t2=(d2.text||"").trim();if(t2.length>text.length)text=t2;}catch(e2){}
+      }
+    }catch(e){
+      console.log("Legal ref PDF parse error:",e.message);
+      return res.status(400).json({success:false,message:"Could not extract text from this PDF. Possible reasons: (1) Scanned image PDF — please paste text manually, (2) Password protected PDF — remove password first, (3) Corrupted file — try re-downloading. Error: "+e.message.substring(0,100)});
+    }
+    if(!text||text.length<30)return res.status(400).json({success:false,message:"This appears to be a scanned/image PDF — text extraction not possible automatically. Please: (1) Use Google Drive to open the PDF and copy text, OR (2) Use the 'Paste Text' option instead of PDF upload."});
     const isGlobal=!!req.user.is_admin&&d.is_global!=="false";
     const kw=extractKeywords(text).join(",");
     const id=uuid();
