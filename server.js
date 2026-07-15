@@ -87,25 +87,6 @@ async function sendEmail({to,subject,html}){
   }
 }
 
-// ── SMTP Test Route (admin only) ──────────────────────────────────────────────
-app.post("/api/admin/test-email",auth,requireAdmin,async(req,res)=>{
-  try{
-    const{to}=req.body;
-    if(!to)return res.status(400).json({success:false,message:"To email required"});
-    await sendEmail({to,subject:"GSTAT AI — SMTP Test Email ✅",
-      html:`<div style="font-family:Arial;padding:20px;background:#f0fdf4;border:2px solid #0B6623;border-radius:8px">
-        <h2 style="color:#0B6623">✅ SMTP is working!</h2>
-        <p>This is a test email from GSTAT AI platform.</p>
-        <p>SMTP Host: ${process.env.SMTP_HOST}</p>
-        <p>SMTP User: ${process.env.SMTP_USER}</p>
-        <p>Sent at: ${new Date().toLocaleString("en-IN")}</p>
-      </div>`});
-    res.json({success:true,message:`✅ Test email sent to ${to}. Check your inbox!`});
-  }catch(e){
-    res.status(500).json({success:false,message:"❌ "+e.message,
-      hint:"Go to Render → Environment → Check SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM"});
-  }
-});
 
 function generateOTP(){return String(Math.floor(100000+Math.random()*900000));}
 function logAudit(userId,action,details,req){
@@ -1644,6 +1625,24 @@ app.get("/api/research/history",auth,async(req,res)=>{
 // ══════════════════════════════════════════════════════════════════════════════
 // ADMIN PANEL
 // ══════════════════════════════════════════════════════════════════════════════
+
+// ── SMTP Test Route — admin only, must be after auth+requireAdmin defined ──
+app.post("/api/admin/test-email",auth,requireAdmin,async(req,res)=>{
+  try{
+    const{to}=req.body;
+    if(!to)return res.status(400).json({success:false,message:"To email required"});
+    await sendEmail({to,subject:"GSTAT AI — SMTP Test ✅",
+      html:`<div style="font-family:Arial;padding:20px;background:#f0fdf4;border:2px solid #0B6623;border-radius:8px">
+        <h2 style="color:#0B6623">✅ SMTP is working!</h2>
+        <p>Test from GSTAT AI · Host: ${process.env.SMTP_HOST} · User: ${process.env.SMTP_USER}</p>
+        <p>Sent at: ${new Date().toLocaleString("en-IN")}</p>
+      </div>`});
+    res.json({success:true,message:`✅ Test email sent to ${to}. Check inbox!`});
+  }catch(e){
+    res.status(500).json({success:false,message:"❌ "+e.message,
+      hint:"Render → Environment → Check SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM"});
+  }
+});
 app.get("/api/admin/stats",auth,requireAdmin,async(req,res)=>{
   try{
     const[users,clients,cases,appeals,legalRefs]=await Promise.all([
