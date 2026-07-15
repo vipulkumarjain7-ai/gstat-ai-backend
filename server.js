@@ -56,11 +56,56 @@ async function groqChat(params){
 
 // ── Email helper ──────────────────────────────────────────────────────────────
 async function sendEmail({to,subject,html}){
-  if(!process.env.SMTP_HOST)return;
-  const t=nodemailer.createTransport({host:process.env.SMTP_HOST,port:parseInt(process.env.SMTP_PORT||"587"),
-    secure:false,auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS}});
-  await t.sendMail({from:process.env.SMTP_FROM,to,subject,html});
+  const host=process.env.SMTP_HOST;
+  const user=process.env.SMTP_USER;
+  const pass=process.env.SMTP_PASS;
+  const from=process.env.SMTP_FROM||user;
+  if(!host||!user||!pass){
+    console.error("❌ SMTP NOT CONFIGURED — Missing env vars:",{SMTP_HOST:!!host,SMTP_USER:!!user,SMTP_PASS:!!pass});
+    throw new Error("Email service is not configured on the server. Please contact the administrator to set up SMTP (SMTP_HOST, SMTP_USER, SMTP_PASS in Render environment).");
+  }
+  console.log(`📧 Sending email to: ${to} | Subject: ${subject}`);
+  const transporter=nodemailer.createTransport({
+    host,port:parseInt(process.env.SMTP_PORT||"587"),
+    secure:process.env.SMTP_PORT==="465",
+    auth:{user,pass},
+    tls:{rejectUnauthorized:false},
+    connectionTimeout:15000,
+    greetingTimeout:10000,
+  });
+  try{
+    const info=await transporter.sendMail({from:`"GSTAT AI" <${from}>`,to,subject,html});
+    console.log(`✅ Email sent: ${info.messageId} to ${to}`);
+    return info;
+  }catch(e){
+    console.error(`❌ Email send FAILED to ${to}:`,e.message);
+    if(e.message.includes("Invalid login")||e.message.includes("Username and Password"))
+      throw new Error("SMTP authentication failed. Check SMTP_USER and SMTP_PASS in Render environment. For Gmail, use App Password (not your regular password).");
+    if(e.message.includes("ECONNREFUSED")||e.message.includes("connect"))
+      throw new Error("Cannot connect to email server. Check SMTP_HOST and SMTP_PORT in Render environment.");
+    throw new Error("Email sending failed: "+e.message);
+  }
 }
+
+// ── SMTP Test Route (admin only) ──────────────────────────────────────────────
+app.post("/api/admin/test-email",auth,requireAdmin,async(req,res)=>{
+  try{
+    const{to}=req.body;
+    if(!to)return res.status(400).json({success:false,message:"To email required"});
+    await sendEmail({to,subject:"GSTAT AI — SMTP Test Email ✅",
+      html:`<div style="font-family:Arial;padding:20px;background:#f0fdf4;border:2px solid #0B6623;border-radius:8px">
+        <h2 style="color:#0B6623">✅ SMTP is working!</h2>
+        <p>This is a test email from GSTAT AI platform.</p>
+        <p>SMTP Host: ${process.env.SMTP_HOST}</p>
+        <p>SMTP User: ${process.env.SMTP_USER}</p>
+        <p>Sent at: ${new Date().toLocaleString("en-IN")}</p>
+      </div>`});
+    res.json({success:true,message:`✅ Test email sent to ${to}. Check your inbox!`});
+  }catch(e){
+    res.status(500).json({success:false,message:"❌ "+e.message,
+      hint:"Go to Render → Environment → Check SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM"});
+  }
+});
 
 function generateOTP(){return String(Math.floor(100000+Math.random()*900000));}
 function logAudit(userId,action,details,req){
@@ -394,7 +439,8 @@ app.post("/api/auth/register",rateLimiter({max:10,windowMs:60*60*1000}),async(re
       const verifyCode=generateOTP();const verifyId=uuid();
       await pool.query("INSERT INTO gstat_otp_codes(id,user_id,code,purpose,expires_at) VALUES($1,$2,$3,'email_verify',NOW()+interval '30 minutes')",[verifyId,id,verifyCode]);
       const tempToken=jwt.sign({uid:id,otp:verifyId,purpose:"email_verify"},JWT,{expiresIn:"30m"});
-      try{await sendEmail({to:email.toLowerCase().trim(),
+      // Send verification email — will throw if SMTP not configured
+      await sendEmail({to:email.toLowerCase().trim(),
         subject:"GSTAT AI — Verify Your Email OTP",
         html:`<div style="font-family:Arial,sans-serif;max-width:500px;margin:auto;padding:24px">
           <div style="background:#0B6623;padding:16px 24px;border-radius:8px 8px 0 0;text-align:center">
@@ -412,7 +458,6 @@ app.post("/api/auth/register",rateLimiter({max:10,windowMs:60*60*1000}),async(re
             <p style="color:#94a3b8;font-size:11px">If you did not create a GSTAT AI account, please ignore this email.</p>
           </div>
         </div>`});
-      }catch(e){console.log("Email verify send warning:",e.message);}
       logAudit(id,"register_otp_sent",`email:${email.toLowerCase().trim()}`,req);
       return res.status(201).json({success:true,require_email_verify:true,
         verify_token:tempToken,sent_to:email.toLowerCase().trim(),
@@ -1641,6 +1686,87 @@ app.get("/api/admin/audit-logs",auth,requireAdmin,async(req,res)=>{
 // ══════════════════════════════════════════════════════════════════════════════
 // 404 HANDLER + SERVER START
 // ══════════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════════
+// FORGOT PASSWORD — Send OTP to registered email
+// ══════════════════════════════════════════════════════════════════════════════
+app.post("/api/auth/forgot-password",rateLimiter({max:5,windowMs:60*60*1000}),async(req,res)=>{
+  try{
+    const{email}=req.body;
+    if(!email)return res.status(400).json({success:false,message:"Email address required"});
+    const r=await pool.query("SELECT * FROM gstat_users WHERE email=$1",[email.toLowerCase().trim()]);
+    // Always return success message to prevent email enumeration attacks
+    if(!r.rows[0])return res.json({success:true,message:"If this email is registered, an OTP has been sent to it."});
+    const user=r.rows[0];
+    if(user.is_suspended)return res.status(403).json({success:false,message:"This account is suspended. Contact admin."});
+    const code=generateOTP();
+    const otpId=uuid();
+    await pool.query("INSERT INTO gstat_otp_codes(id,user_id,code,purpose,expires_at) VALUES($1,$2,$3,'password_reset',NOW()+interval '15 minutes')",
+      [otpId,user.id,code]);
+    const resetToken=jwt.sign({uid:user.id,otp:otpId,purpose:"password_reset"},JWT,{expiresIn:"15m"});
+    await sendEmail({to:user.email,
+      subject:"GSTAT AI — Password Reset OTP",
+      html:`<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:0">
+        <div style="background:#0B6623;padding:20px 28px;border-radius:8px 8px 0 0;text-align:center">
+          <h2 style="color:#fff;margin:0;font-size:22px">GSTAT AI</h2>
+          <p style="color:rgba(255,255,255,0.8);margin:4px 0 0;font-size:12px">GST Litigation Platform</p>
+        </div>
+        <div style="border:1px solid #e2e8f0;border-top:none;border-radius:0 0 8px 8px;padding:28px">
+          <p style="color:#1a2b4e;font-size:15px">Hi <b>${user.name}</b>,</p>
+          <p style="color:#4a5568;font-size:14px">We received a request to reset your GSTAT AI password. Use the OTP below:</p>
+          <div style="background:#fff8f0;border:2px solid #f97316;border-radius:10px;padding:24px;text-align:center;margin:20px 0">
+            <p style="color:#9a3412;font-size:12px;margin:0 0 10px;font-weight:700;letter-spacing:1px">PASSWORD RESET OTP</p>
+            <div style="font-size:42px;font-weight:900;letter-spacing:12px;color:#ea580c;font-family:monospace">${code}</div>
+            <p style="color:#9a3412;font-size:11px;margin:12px 0 0">⏰ Valid for 15 minutes only</p>
+          </div>
+          <div style="background:#fff1f0;border-left:4px solid #f85149;padding:12px 16px;border-radius:4px;margin:16px 0">
+            <p style="color:#c53030;font-size:12px;margin:0">⚠️ If you did not request a password reset, please ignore this email. Your password will not be changed.</p>
+          </div>
+          <p style="color:#94a3b8;font-size:11px">Do not share this OTP with anyone, including GSTAT AI support staff.</p>
+        </div>
+      </div>`});
+    logAudit(user.id,"forgot_password_otp_sent",`email:${user.email}`,req);
+    res.json({success:true,reset_token:resetToken,
+      sent_to:user.email.replace(/(.{2}).+(@.+)/,"$1***$2"),
+      message:`Password reset OTP sent to ${user.email.replace(/(.{2}).+(@.+)/,"$1***$2")}. Valid for 15 minutes.`});
+  }catch(e){
+    console.error("Forgot password error:",e.message);
+    res.status(500).json({success:false,message:"Could not send reset OTP. "+e.message});
+  }
+});
+
+// ── Verify Reset OTP + Set New Password ──────────────────────────────────────
+app.post("/api/auth/reset-password",rateLimiter({max:10,windowMs:15*60*1000}),async(req,res)=>{
+  try{
+    const{reset_token,code,new_password}=req.body;
+    if(!reset_token||!code||!new_password)
+      return res.status(400).json({success:false,message:"Reset token, OTP and new password required"});
+    if(new_password.length<8)
+      return res.status(400).json({success:false,message:"Password must be at least 8 characters"});
+    let payload;
+    try{payload=jwt.verify(reset_token,JWT);}
+    catch(e){return res.status(401).json({success:false,message:"Reset session expired. Please request a new OTP."});}
+    if(payload.purpose!=="password_reset")
+      return res.status(400).json({success:false,message:"Invalid reset token"});
+    const otpR=await pool.query("SELECT * FROM gstat_otp_codes WHERE id=$1 AND user_id=$2",[payload.otp,payload.uid]);
+    const otp=otpR.rows[0];
+    if(!otp)return res.status(400).json({success:false,message:"OTP not found. Please request again."});
+    if(otp.verified_at)return res.status(400).json({success:false,message:"This OTP has already been used. Request a new one."});
+    if(new Date(otp.expires_at)<new Date())return res.status(400).json({success:false,message:"OTP expired. Please request a new one."});
+    if(otp.attempts>=5)return res.status(429).json({success:false,message:"Too many wrong attempts. Request a new OTP."});
+    if(otp.code!==String(code).trim()){
+      await pool.query("UPDATE gstat_otp_codes SET attempts=attempts+1 WHERE id=$1",[otp.id]);
+      return res.status(401).json({success:false,message:`Incorrect OTP. ${4-otp.attempts} attempt(s) remaining.`});
+    }
+    await pool.query("UPDATE gstat_otp_codes SET verified_at=NOW() WHERE id=$1",[otp.id]);
+    const hash=await bcrypt.hash(new_password,12);
+    await pool.query("UPDATE gstat_users SET password_hash=$1,failed_attempts=0,locked_until=NULL WHERE id=$2",[hash,payload.uid]);
+    // Revoke all existing sessions for security
+    await pool.query("DELETE FROM gstat_sessions WHERE user_id=$1",[payload.uid]);
+    logAudit(payload.uid,"password_reset_success",null,req);
+    res.json({success:true,message:"✅ Password reset successfully! Please login with your new password."});
+  }catch(e){res.status(500).json({success:false,message:e.message});}
+});
+
 app.use((req,res)=>res.status(404).json({success:false,message:`Route ${req.method} ${req.url} not found`}));
 
 // Global error handler
