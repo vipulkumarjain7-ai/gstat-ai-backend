@@ -1167,6 +1167,29 @@ app.post("/api/legal-refs/upload",auth,upload.single("file"),async(req,res)=>{
   }catch(e){res.status(500).json({success:false,message:e.message});}
 });
 
+// Edit existing legal reference
+app.put("/api/legal-refs/:id",auth,async(req,res)=>{
+  try{
+    const r=await pool.query("SELECT uploaded_by,is_global FROM gstat_legal_refs WHERE id=$1",[req.params.id]);
+    if(!r.rows[0])return res.status(404).json({success:false,message:"Not found"});
+    if(r.rows[0].is_global&&!req.user.is_admin)
+      return res.status(403).json({success:false,message:"Only admin can edit global references"});
+    if(!r.rows[0].is_global&&r.rows[0].uploaded_by!==req.user.id)
+      return res.status(403).json({success:false,message:"You can only edit your own references"});
+    const d=req.body;
+    if(!d.title||!d.full_text)return res.status(400).json({success:false,message:"Title and text required"});
+    const kw=extractKeywords(d.full_text).join(",");
+    await pool.query(`UPDATE gstat_legal_refs SET
+      ref_type=$1,act_name=$2,reference_no=$3,title=$4,full_text=$5,
+      court_name=$6,case_citation=$7,case_date=$8,jurisdiction=$9,tags=$10,keywords=$11
+      WHERE id=$12`,
+      [d.ref_type||"user_upload",d.act_name||null,d.reference_no||null,d.title,d.full_text,
+       d.court_name||null,d.case_citation||null,d.case_date||null,d.jurisdiction||null,
+       d.tags||null,kw,req.params.id]);
+    res.json({success:true,message:"Reference updated"});
+  }catch(e){res.status(500).json({success:false,message:e.message});}
+});
+
 app.delete("/api/legal-refs/:id",auth,async(req,res)=>{
   try{
     const r=await pool.query("SELECT uploaded_by,is_global FROM gstat_legal_refs WHERE id=$1",[req.params.id]);
@@ -1779,4 +1802,29 @@ initDB().then(()=>{
 }).catch(e=>{
   console.error("❌ DB init failed:",e.message);
   process.exit(1);
+});
+
+// ── Bulk import legal references (admin only — for seeding library) ────────────
+app.post("/api/legal-refs/bulk-import",auth,requireAdmin,async(req,res)=>{
+  try{
+    const{refs}=req.body;
+    if(!Array.isArray(refs)||refs.length===0)
+      return res.status(400).json({success:false,message:"refs array required"});
+    let imported=0;const errors=[];
+    for(const r of refs){
+      try{
+        if(!r.ref_type||!r.title||!r.full_text){errors.push(`Skipped: ${r.title||"untitled"} — missing fields`);continue;}
+        const kw=extractKeywords(r.full_text).join(",");
+        await pool.query(`INSERT INTO gstat_legal_refs
+          (id,uploaded_by,is_global,ref_type,act_name,reference_no,title,full_text,tags,keywords)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          ON CONFLICT DO NOTHING`,
+          [require("uuid").v4(),req.user.id,r.is_global!==false,r.ref_type,
+           r.act_name||null,r.reference_no||null,r.title,r.full_text,
+           r.tags||null,kw]);
+        imported++;
+      }catch(e){errors.push(`Error: ${r.title} — ${e.message}`);}
+    }
+    res.json({success:true,imported,errors,message:`✅ Imported ${imported}/${refs.length} references`});
+  }catch(e){res.status(500).json({success:false,message:e.message});}
 });
